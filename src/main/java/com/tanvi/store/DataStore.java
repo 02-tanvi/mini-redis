@@ -1,10 +1,21 @@
 package com.tanvi.store;
 
+import java.util.ArrayList;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class DataStore {
 
+    // plain string keys (with optional expiry)
     private final ConcurrentHashMap<String, ValueEntry> data = new ConcurrentHashMap<>();
+    // lists, e.g. "tasks" -> [c, b, a]
+    private final ConcurrentHashMap<String, LinkedList<String>> lists = new ConcurrentHashMap<>();
+    // hashes, e.g. "user:1" -> {name=Tanvi, city=Nagpur}
+    private final ConcurrentHashMap<String, ConcurrentHashMap<String, String>> hashes = new ConcurrentHashMap<>();
+
+    // ---------- strings (unchanged from before) ----------
 
     public void set(String key, String value) {
         data.put(key, new ValueEntry(value, ValueEntry.NO_EXPIRY));
@@ -21,7 +32,7 @@ public class DataStore {
             return null;
         }
         if (entry.isExpired(System.currentTimeMillis())) {
-            data.remove(key, entry);          // lazy expiry: remove only if it's still this entry
+            data.remove(key, entry);
             return null;
         }
         return entry.getValue();
@@ -29,22 +40,23 @@ public class DataStore {
 
     public boolean delete(String key) {
         ValueEntry removed = data.remove(key);
-        return removed != null && !removed.isExpired(System.currentTimeMillis());
+        boolean deletedString = removed != null && !removed.isExpired(System.currentTimeMillis());
+        boolean deletedList = lists.remove(key) != null;
+        boolean deletedHash = hashes.remove(key) != null;
+        return deletedString || deletedList || deletedHash;
     }
 
-    /** Sets a TTL on an existing key. Returns false if the key doesn't exist. */
     public boolean expire(String key, long seconds) {
         long now = System.currentTimeMillis();
         ValueEntry result = data.computeIfPresent(key, (k, entry) -> {
             if (entry.isExpired(now)) {
-                return null;                  // already dead: removes it
+                return null;
             }
             return entry.withExpiry(now + seconds * 1000);
         });
         return result != null;
     }
 
-    /** Remaining seconds, -1 if the key has no expiry, -2 if the key doesn't exist. */
     public long ttl(String key) {
         ValueEntry entry = data.get(key);
         long now = System.currentTimeMillis();
@@ -55,12 +67,81 @@ public class DataStore {
             return -1;
         }
         long remainingMillis = entry.getExpiresAtMillis() - now;
-        return (remainingMillis + 500) / 1000;   // round to nearest second
+        return (remainingMillis + 500) / 1000;
     }
 
-    /** Called by the background cleaner. */
     public void removeExpired() {
         long now = System.currentTimeMillis();
         data.entrySet().removeIf(e -> e.getValue().isExpired(now));
+    }
+
+    // ---------- lists ----------
+
+    /** Pushes each value to the front, one by one. Returns the new list length. */
+    public int lpush(String key, List<String> values) {
+        int[] newSize = new int[1];
+        lists.compute(key, (k, list) -> {
+            if (list == null) {
+                list = new LinkedList<>();
+            }
+            for (String v : values) {
+                list.addFirst(v);
+            }
+            newSize[0] = list.size();
+            return list;
+        });
+        return newSize[0];
+    }
+
+    /** Removes and returns the first item, or null if the list doesn't exist. */
+    public String lpop(String key) {
+        String[] popped = new String[1];
+        lists.computeIfPresent(key, (k, list) -> {
+            popped[0] = list.removeFirst();
+            return list.isEmpty() ? null : list;      // returning null deletes the empty list
+        });
+        return popped[0];
+    }
+
+    /** Items from start to stop (both inclusive). Negative numbers count from the end. */
+    public List<String> lrange(String key, int start, int stop) {
+        List<String> result = new ArrayList<>();
+        // compute() holds the lock for this key, so nobody can change the list while we copy it
+        lists.computeIfPresent(key, (k, list) -> {
+            int size = list.size();
+            int from = start < 0 ? size + start : start;
+            int to = stop < 0 ? size + stop : stop;
+            from = Math.max(from, 0);
+            to = Math.min(to, size - 1);
+            if (from <= to) {
+                result.addAll(list.subList(from, to + 1));
+            }
+            return list;
+        });
+        return result;
+    }
+
+    // ---------- hashes ----------
+
+    /** Sets one or more fields. Returns how many fields were newly created. */
+    public int hset(String key, Map<String, String> fields) {
+        int[] added = new int[1];
+        hashes.compute(key, (k, hash) -> {
+            if (hash == null) {
+                hash = new ConcurrentHashMap<>();
+            }
+            for (Map.Entry<String, String> e : fields.entrySet()) {
+                if (hash.put(e.getKey(), e.getValue()) == null) {
+                    added[0]++;
+                }
+            }
+            return hash;
+        });
+        return added[0];
+    }
+
+    public String hget(String key, String field) {
+        ConcurrentHashMap<String, String> hash = hashes.get(key);
+        return hash == null ? null : hash.get(field);
     }
 }

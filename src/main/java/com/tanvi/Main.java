@@ -20,6 +20,11 @@ public class Main {
         registry.register("DEL", new DelCommand(store));
         registry.register("EXPIRE", new ExpireCommand(store));
         registry.register("TTL", new TtlCommand(store));
+        registry.register("LPUSH", new LPushCommand(store));
+        registry.register("LPOP", new LPopCommand(store));
+        registry.register("LRANGE", new LRangeCommand(store));
+        registry.register("HSET", new HSetCommand(store));
+        registry.register("HGET", new HGetCommand(store));
 
         new RedisServer(6379, registry).start();
     }
