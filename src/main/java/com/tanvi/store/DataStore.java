@@ -5,6 +5,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.HashMap;
 
 public class DataStore {
 
@@ -143,5 +144,54 @@ public class DataStore {
     public String hget(String key, String field) {
         ConcurrentHashMap<String, String> hash = hashes.get(key);
         return hash == null ? null : hash.get(field);
+    }
+
+    // ---------- snapshot support (used by SnapshotManager) ----------
+
+    /** A copy of all non-expired string keys. */
+    public Map<String, ValueEntry> stringSnapshot() {
+        long now = System.currentTimeMillis();
+        Map<String, ValueEntry> copy = new HashMap<>();
+        for (Map.Entry<String, ValueEntry> e : data.entrySet()) {
+            if (!e.getValue().isExpired(now)) {
+                copy.put(e.getKey(), e.getValue());
+            }
+        }
+        return copy;
+    }
+
+    /** A copy of all lists (each list copied safely using lrange). */
+    public Map<String, List<String>> listSnapshot() {
+        Map<String, List<String>> copy = new HashMap<>();
+        for (String key : lists.keySet()) {
+            List<String> items = lrange(key, 0, -1);
+            if (!items.isEmpty()) {
+                copy.put(key, items);
+            }
+        }
+        return copy;
+    }
+
+    /** A copy of all hashes. */
+    public Map<String, Map<String, String>> hashSnapshot() {
+        Map<String, Map<String, String>> copy = new HashMap<>();
+        for (Map.Entry<String, ConcurrentHashMap<String, String>> e : hashes.entrySet()) {
+            copy.put(e.getKey(), new HashMap<>(e.getValue()));
+        }
+        return copy;
+    }
+
+    // used when loading a snapshot at startup
+
+    public void loadString(String key, ValueEntry entry) {
+        data.put(key, entry);
+    }
+
+    public void loadList(String key, List<String> items) {
+        lists.put(key, new LinkedList<>(items));
+    }
+
+    public void loadHash(String key, Map<String, String> fields) {
+        hashes.put(key, new ConcurrentHashMap<>(fields));
     }
 }
